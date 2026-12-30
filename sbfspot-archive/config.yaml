@@ -1,8 +1,8 @@
 name: "SBFspot Archive Reader"
 url: https://github.com/AlexSteckler/ha-sbfspot-archive/tree/master/sbfspot-archive
-version: "0.1.0"
+version: "0.2.0"
 slug: sbfspot_archive
-description: "Reads the yield history stored in an SMA Sunny Boy inverter over Bluetooth with SBFspot and saves it as CSV."
+description: "Reads the yield history stored in an SMA Sunny Boy inverter over Bluetooth with SBFspot and imports it into Home Assistant statistics."
 
 arch:
   - aarch64
@@ -16,6 +16,9 @@ boot: manual
 # adapter. Nothing here listens on a port.
 host_network: true
 
+# For the import: the statistics of the chosen sensors are read and written through Home Assistant.
+homeassistant_api: true
+
 map:
   - share:rw
 
@@ -25,6 +28,9 @@ options:
   daily_months: 1
   interval_days: 0
   start_date: ""
+  import_mode: "off"
+  energy_entity: ""
+  power_entity: ""
   print_data: true
   debug: false
 
@@ -35,6 +41,9 @@ schema:
   daily_months: int(0,300)
   interval_days: int(0,300)
   start_date: match(^([0-9]{4}-[0-9]{2}-[0-9]{2})?$)?
+  import_mode: list(off|preview|import)
+  energy_entity: match(^(sensor\.[a-z0-9_]+)?$)?
+  power_entity: match(^(sensor\.[a-z0-9_]+)?$)?
   print_data: bool
   debug: bool
 

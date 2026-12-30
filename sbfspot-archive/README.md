@@ -1,7 +1,8 @@
 # SBFspot Archive Reader
 
-Reads the yield history an SMA Sunny Boy keeps in its own memory, over **Bluetooth**, and saves it
-as CSV. For the time before Home Assistant was watching the inverter.
+Reads the yield history an SMA Sunny Boy keeps in its own memory, over **Bluetooth**, saves it as
+CSV and imports it into the statistics of your Home Assistant sensors. For the time before Home
+Assistant was watching the inverter.
 
 It runs once and stops. It never writes to the inverter: no setting, no command, not the clock.
 
@@ -10,8 +11,9 @@ by Stinocon, on which this app is based.
 
 ## Status
 
-Early version. The program is tested against a simulated SBFspot; it has **not yet been confirmed
-with a real inverter**. Reports are welcome.
+Early version. Reading is confirmed with a Sunny Boy SB 5000TL-20, which returned every day since it
+was installed 16 years earlier. The import is tested against a simulated Home Assistant only; **make
+a backup before you use it**. Reports are welcome.
 
 ## Requirements
 
@@ -30,6 +32,7 @@ with a real inverter**. Reports are welcome.
 4. Start the app with the default of one month and check the log.
 5. If that worked, raise `daily_months` and `interval_days` and start it again.
 6. Start your other Bluetooth app again.
+7. To see the history in Home Assistant, continue with [Import](#import).
 
 ## Options
 
@@ -40,6 +43,9 @@ with a real inverter**. Reports are welcome.
 | `daily_months` | `1` | Months of daily yields to read, `0` to `300`. `0` skips them |
 | `interval_days` | `0` | Days of 5-minute values to read, `0` to `300`. `0` skips them |
 | `start_date` | *(empty)* | Read backwards from this date (`YYYY-MM-DD`) instead of from today |
+| `import_mode` | `off` | `preview` shows what would be imported, `import` writes it |
+| `energy_entity` | *(empty)* | Sensor with the **lifetime** energy of this inverter, for example `sensor.…_energy_total` |
+| `power_entity` | *(empty)* | Sensor with its AC power. Filled from 5-minute values only |
 | `print_data` | `true` | Also print the meter readings to the log |
 | `debug` | `false` | Show SBFspot's full output. It can contain the password and serial number, so do not post it unchecked |
 
@@ -58,7 +64,31 @@ In `/share/sbfspot-archive`:
 Later runs add to these files; a value that is read again replaces the old one. After a gap,
 `day_kwh` covers all days since the previous record, while `total_kwh` is always the meter reading.
 
-The app does **not** import anything into Home Assistant's statistics.
+## Import
+
+The import fills the **long-term statistics** of sensors you already have, such as those of the
+SBFspot MQTT bridge. It works from the CSV files, so the inverter is not needed for it.
+
+1. Let the live sensors run for an hour or two, so that they have statistics of their own.
+2. Make a backup of Home Assistant.
+3. Set `daily_months` and `interval_days` to `0`, enter `energy_entity`, `power_entity` or both, set
+   `import_mode` to `preview` and start the app. The log shows the period and the yield per year.
+4. If that looks right, set `import_mode` to `import` and start it again.
+5. Set `import_mode` back to `off`.
+
+What it does:
+
+- Only hours **before** the sensor's own first statistic are written. Running it again writes the
+  same values again and counts nothing twice.
+- For `energy_entity`, the running sum becomes the meter reading. The sensor's own sums, which began
+  at 0, are raised once by a fixed amount for that. Its yields per hour or day do not change.
+- Days with only a daily yield get it in one piece at noon. Days with 5-minute values get hours.
+- Hours of such a day without any reading count as 0 W, because the inverter sleeps at night.
+- It refuses to import a meter that runs backwards or does not fit the sensor's first value.
+
+What it cannot do: fill temperature, voltage, current or frequency, which the inverter does not
+store, or add entries to a sensor's detailed state history. Use statistics cards or the Energy
+dashboard to display the values. To undo an import, restore the backup.
 
 ## Troubleshooting
 

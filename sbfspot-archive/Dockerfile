@@ -20,7 +20,7 @@ FROM debian:trixie-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         libbluetooth3 libboost-date-time1.83.0 libboost-system1.83.0 libstdc++6 \
-        python3-minimal libpython3-stdlib tzdata \
+        python3 python3-websocket tzdata \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /src/SBFspot/nosql/bin/SBFspot /usr/bin/sbfspot/SBFspot
@@ -35,6 +35,7 @@ RUN chmod a+x /usr/bin/sbfspot-archive
 # A binary with a missing library prints no version: fail the build, not the first run.
 RUN test -n "$(/usr/bin/sbfspot/SBFspot -version || true)" \
     && ! ldd /usr/bin/sbfspot/SBFspot | grep 'not found' \
+    && python3 -c "import websocket" \
     && /usr/bin/sbfspot-archive --version
 
 CMD ["/usr/bin/sbfspot-archive"]

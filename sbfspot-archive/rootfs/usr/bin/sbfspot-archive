@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Read the yield archive of an SMA inverter once, with SBFspot, and save it as CSV.
+"""Read the yield archive of an SMA inverter once, with SBFspot, save it as CSV and, if asked to,
+import it into the statistics of Home Assistant sensors.
 
 Read-only towards the inverter: `-settime` is never passed and SynchTime is 0 (upstream's default
 of 1 writes the inverter's clock).
@@ -15,11 +16,15 @@ import tempfile
 import time
 from pathlib import Path
 
-VERSION = "0.1.0"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib/sbfspot-archive"))
+import ha_import  # noqa: E402
+
+VERSION = "0.2.0"
 
 OPTIONS = Path(os.environ.get("OPTIONS_FILE", "/data/options.json"))
 SBFSPOT = Path(os.environ.get("SBFSPOT_BIN", "/usr/bin/sbfspot/SBFspot"))
 OUTPUT = Path(os.environ.get("OUTPUT_DIR", "/share/sbfspot-archive"))
+STATE = Path(os.environ.get("STATE_FILE", "/data/import.json"))
 RETRY_WAIT = float(os.environ.get("RETRY_WAIT", "10"))
 
 # Small batches: a dropped Bluetooth connection costs one batch, not the whole run.
@@ -206,24 +211,40 @@ def main():
         print(VERSION)
         return 0
     options = json.loads(OPTIONS.read_text(encoding="utf-8"))
-    if not re.fullmatch(r"([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", options.get("bt_address") or ""):
-        log("ERROR: set bt_address to the inverter's Bluetooth address (AA:BB:CC:DD:EE:FF).")
-        return 1
-    try:
-        start = dt.date.fromisoformat(options.get("start_date") or dt.date.today().isoformat())
-    except ValueError:
-        log("ERROR: start_date is not a valid date (YYYY-MM-DD).")
+    log(f"SBFspot Archive Reader {VERSION}")
+    reading = options["daily_months"] > 0 or options["interval_days"] > 0
+    importing = options.get("import_mode", "off") != "off"
+    if not reading and not importing:
+        log("ERROR: nothing to do. Set daily_months, interval_days or import_mode.")
         return 1
 
     zone = timezone()
-    log(f"SBFspot Archive Reader {VERSION}")
-    try:
-        counts = {kind: read_archive(options, zone, start, kind) for kind in ("daily", "interval")}
-    except ReadError as error:
-        log(f"ERROR: {error}")
-        return 1
-    log(f"Done: {counts['daily']} daily and {counts['interval']} interval values, saved in {OUTPUT}")
-    return 0 if any(counts.values()) else 1
+    if reading:
+        if not re.fullmatch(r"([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", options.get("bt_address") or ""):
+            log("ERROR: set bt_address to the inverter's Bluetooth address (AA:BB:CC:DD:EE:FF).")
+            return 1
+        try:
+            start = dt.date.fromisoformat(options.get("start_date") or dt.date.today().isoformat())
+        except ValueError:
+            log("ERROR: start_date is not a valid date (YYYY-MM-DD).")
+            return 1
+        try:
+            counts = {kind: read_archive(options, zone, start, kind) for kind in ("daily", "interval")}
+        except ReadError as error:
+            log(f"ERROR: {error}")
+            return 1
+        log(f"Read {counts['daily']} daily and {counts['interval']} interval values, saved in {OUTPUT}")
+        if not any(counts.values()):
+            return 1
+
+    if importing:
+        try:
+            ha_import.run(options, OUTPUT, STATE, zone, log)
+        except ha_import.ImportFailed as error:
+            log(f"ERROR: {error}")
+            return 1
+    log("Done.")
+    return 0
 
 
 if __name__ == "__main__":

@@ -2,9 +2,10 @@
 
 A Home Assistant app (add-on) that reads the **stored yield history** from SMA inverters over
 Bluetooth, using [SBFspot](https://github.com/SBFspot/SBFspot): daily yields and 5-minute values
-from before Home Assistant was connected.
+from before Home Assistant was connected. It saves them as CSV and can import them into the
+statistics of your existing sensors, so that your charts and the Energy dashboard reach back too.
 
-**Early version, not yet confirmed with a real inverter.**
+**Early version.** Reading is confirmed with a Sunny Boy SB 5000TL-20.
 
 ## Installation
 
