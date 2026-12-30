@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1
+
+- A day whose 5-minute values are mostly overwritten in the inverter is imported as a daily yield,
+  not as a day with 0 W.
+
 ## 0.2.0
 
 - New: import into the long-term statistics of existing Home Assistant sensors, with a preview that

@@ -19,7 +19,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib/sbfspot-archive"))
 import ha_import  # noqa: E402
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 
 OPTIONS = Path(os.environ.get("OPTIONS_FILE", "/data/options.json"))
 SBFSPOT = Path(os.environ.get("SBFSPOT_BIN", "/usr/bin/sbfspot/SBFspot"))

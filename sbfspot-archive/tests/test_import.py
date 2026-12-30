@@ -25,7 +25,7 @@ class ImportTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
         (self.dir / "date_time_zonespec.csv").write_text('"Europe/Berlin","CET"\n')
-        self.daily("2010-10-23,11.667,11.667", "2010-10-24,17.821,6.154", "2026-12-29,100.000,2.000")
+        self.daily("2010-10-23,11.667,11.667", "2010-10-24,17.821,6.154", "2026-12-29,100.000,0.350")
         self.save({ENERGY: self.sensor("energy", "kWh", {"2026-12-30T22:00": (101.0, 0), "2026-12-30T23:00": (101.0, 0),
                                                          "2026-12-31T10:00": (101.5, 0.5)}),
                    POWER: self.sensor("power", "W", {"2026-12-30T22:00": 0})})
@@ -113,12 +113,22 @@ class ImportTest(unittest.TestCase):
         self.assertEqual(sums, sorted(sums))
 
     def test_days_with_a_clock_change(self):
-        self.daily("2026-03-28,50.000,1.000", "2026-03-29,51.000,1.000", "2026-10-25,60.000,1.000")
+        self.daily("2026-03-28,50.000,1.000", "2026-03-29,51.000,0.100", "2026-10-25,60.000,0.100")
         self.intervals("2026-03-29T12:00:00+0200,50.500,1.000", "2026-10-25T12:00:00+0100,59.500,1.000")
         self.ok(self.run_program())
         rows = [int(key) for key in self.db()[ENERGY]["rows"]]
         days = [dt.datetime.fromtimestamp(key, ZONE).date().isoformat() for key in rows]
         self.assertEqual((days.count("2026-03-29"), days.count("2026-10-25")), (23, 25))
+
+    def test_day_with_most_readings_overwritten_stays_daily(self):
+        self.daily("2026-12-28,90.000,5.000", "2026-12-29,100.000,10.000")
+        self.intervals("2026-12-28T23:55:00+0100,90.000,0.000", "2026-12-29T11:00:00+0100,95.000,60.000",
+                       "2026-12-29T12:00:00+0100,100.000,60.000")
+        self.ok(self.run_program(power_entity=POWER))
+        self.assertIn(at("2026-12-28T12:00"), self.db()[ENERGY]["rows"])
+        self.assertNotIn(at("2026-12-28T23:00"), self.db()[ENERGY]["rows"])
+        self.assertNotIn(at("2026-12-28T12:00"), self.db()[POWER]["rows"])
+        self.assertIn(at("2026-12-29T12:00"), self.db()[POWER]["rows"])
 
     def refused(self, message, **arguments):
         before = self.db()

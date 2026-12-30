@@ -83,7 +83,9 @@ What it does:
 - For `energy_entity`, the running sum becomes the meter reading. The sensor's own sums, which began
   at 0, are raised once by a fixed amount for that. Its yields per hour or day do not change.
 - Days with only a daily yield get it in one piece at noon. Days with 5-minute values get hours.
-- Hours of such a day without any reading count as 0 W, because the inverter sleeps at night.
+- A day whose 5-minute values are incomplete, usually the oldest one, counts as a day with only a
+  daily yield.
+- Hours of a day with 5-minute values but without any reading count as 0 W, because the inverter sleeps at night.
 - It refuses to import a meter that runs backwards or does not fit the sensor's first value.
 
 What it cannot do: fill temperature, voltage, current or frequency, which the inverter does not

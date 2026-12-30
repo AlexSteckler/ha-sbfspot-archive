@@ -1,6 +1,6 @@
 name: "SBFspot Archive Reader"
 url: https://github.com/AlexSteckler/ha-sbfspot-archive/tree/master/sbfspot-archive
-version: "0.2.0"
+version: "0.2.1"
 slug: sbfspot_archive
 description: "Reads the yield history stored in an SMA Sunny Boy inverter over Bluetooth with SBFspot and imports it into Home Assistant statistics."
 

@@ -119,19 +119,27 @@ def day_hours(day, zone):
     return range(int(first // HOUR * HOUR), int(last), HOUR)
 
 
-def readings_by_day(intervals, zone):
-    """{day: {hour: [(total, power), ...]}}. A reading at 11:00 closes the hour from 10 to 11."""
+def readings_by_day(daily, intervals, zone):
+    """{day: {hour: [(total, power), ...]}}. A reading at 11:00 closes the hour from 10 to 11.
+
+    A day whose readings do not add up to its yield is left out: the inverter overwrites the oldest
+    ones, and the rest of such a day would look like a day without sun.
+    """
     days = {}
     for stamp, total, power in intervals:
         moment = dt.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%S%z").timestamp() - 1
         day = dt.datetime.fromtimestamp(moment, zone).date()
         days.setdefault(day, {}).setdefault(int(moment // HOUR * HOUR), []).append((total, power))
+    for day, _, energy in daily:
+        hours = days.get(dt.date.fromisoformat(day))
+        if hours and sum(power for values in hours.values() for _, power in values) / 12 < 0.9 * energy - 0.1:
+            del days[dt.date.fromisoformat(day)]
     return days
 
 
 def meter_readings(daily, intervals, zone, before):
     """[(hour, kWh)]: hourly where there are 5-minute values, otherwise once a day at noon."""
-    detailed = readings_by_day(intervals, zone)
+    detailed = readings_by_day(daily, intervals, zone)
     totals = {dt.date.fromisoformat(day): total for day, total, _ in daily}
     result, last = [], None
     for day in sorted(totals.keys() | detailed.keys()):
@@ -170,10 +178,10 @@ def energy_statistics(readings, own, factor):
              "sum": round(total * factor, 6)} for hour, total in readings]
 
 
-def power_statistics(intervals, zone, before, factor):
+def power_statistics(daily, intervals, zone, before, factor):
     """Hourly mean, minimum and maximum. No reading means the inverter was asleep: 0."""
     result = []
-    for day, hours in sorted(readings_by_day(intervals, zone).items()):
+    for day, hours in sorted(readings_by_day(daily, intervals, zone).items()):
         whole = day_hours(day, zone)
         if whole[-1] + HOUR > before:
             whole = [hour for hour in whole if hour < before and hour <= max(hours)]
@@ -261,7 +269,7 @@ def run(options, folder, state_file, zone_name, log):
         if meta["has_sum"] or factor is None:
             raise ImportFailed(f"{power} is not a power sensor in W, kW or MW.")
         own = first_own_row(ha, meta, state_file)
-        statistics = power_statistics(intervals, zone, own["start"], factor)
+        statistics = power_statistics(daily, intervals, zone, own["start"], factor)
         log(f"{power}: {len(statistics)} hourly values before {local(own['start'], zone)}")
         jobs.append((meta, statistics, "mean", own))
 
