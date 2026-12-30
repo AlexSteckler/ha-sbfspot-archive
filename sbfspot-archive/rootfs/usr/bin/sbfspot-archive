@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""Read the yield archive of an SMA inverter once, with SBFspot, and save it as CSV.
+
+Read-only towards the inverter: `-settime` is never passed and SynchTime is 0 (upstream's default
+of 1 writes the inverter's clock).
+"""
+import csv
+import datetime as dt
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+VERSION = "0.1.0"
+
+OPTIONS = Path(os.environ.get("OPTIONS_FILE", "/data/options.json"))
+SBFSPOT = Path(os.environ.get("SBFSPOT_BIN", "/usr/bin/sbfspot/SBFspot"))
+OUTPUT = Path(os.environ.get("OUTPUT_DIR", "/share/sbfspot-archive"))
+RETRY_WAIT = float(os.environ.get("RETRY_WAIT", "10"))
+
+# Small batches: a dropped Bluetooth connection costs one batch, not the whole run.
+MONTHS_PER_BATCH = 12
+DAYS_PER_BATCH = 7
+ATTEMPTS = 3
+TIMEOUT = 300
+
+# SBFspot's exit code for an empty archive period (-5 in its source).
+NO_ARCHIVE_DATA = 251
+# A wrong password has no exit code of its own, only this message.
+WRONG_PASSWORD = "Check 'USER' Password"
+
+
+class ReadError(Exception):
+    pass
+
+
+def log(message):
+    print(f"[{dt.datetime.now():%H:%M:%S}] {message}", flush=True)
+
+
+def timezone():
+    """SBFspot refuses to start on a zone that is missing from its own list (UTC is)."""
+    zone = os.environ.get("TZ", "")
+    zones = (SBFSPOT.parent / "date_time_zonespec.csv").read_text(encoding="utf-8", errors="replace")
+    if zone and f'"{zone}",' in zones:
+        return zone
+    log(f"WARNING: time zone '{zone or 'unset'}' is unknown to SBFspot, using Europe/Berlin.")
+    return "Europe/Berlin"
+
+
+def write_config(path, options, zone, output):
+    path.touch(mode=0o600)
+    path.write_text(
+        f"""BTAddress={options['bt_address']}
+Password={options['password']}
+Plantname=archive
+MIS_Enabled=0
+BTConnectRetries=10
+SynchTime=0
+Timezone={zone}
+Locale=en-US
+DateTimeFormat=%Y-%m-%dT%H:%M:%S%z
+DateFormat=%Y-%m-%d
+TimeFormat=%H:%M:%S
+DecimalPoint=dot
+CSV_Export=1
+CSV_Delimiter=semicolon
+CSV_Header=0
+CSV_ExtendedHeader=0
+CSV_SaveZeroPower=1
+OutputPath={output}
+OutputPathEvents={output}
+""",
+        encoding="utf-8",
+    )
+
+
+def run_sbfspot(options, zone, months, days, start):
+    """One Bluetooth session. Returns {first column: (total, value)} from the files it wrote."""
+    with tempfile.TemporaryDirectory() as tmp:
+        config, output = Path(tmp, "sbfspot.cfg"), Path(tmp, "out")
+        write_config(config, options, zone, output)
+        command = [str(SBFSPOT), f"-cfg{config}", f"-am{months}", f"-ad{days}", "-ae0", "-sp0",
+                   "-finq", f"-startdate:{start:%Y%m%d}"]
+        command.append("-v5" if options.get("debug") else "-q")
+        printed = Path(tmp, "log")
+        with open(printed, "wb") as handle:
+            try:
+                code = subprocess.run(command, env={**os.environ, "TZ": zone}, timeout=TIMEOUT,
+                                      stdout=handle, stderr=subprocess.STDOUT).returncode
+            except subprocess.TimeoutExpired:
+                code = "timeout"
+        text = printed.read_text(encoding="utf-8", errors="replace").strip()
+        if text:
+            print(text, flush=True)
+        if WRONG_PASSWORD in text:
+            raise ReadError("The inverter rejected the user password. Not trying again.")
+        # Files written before a dropped connection are complete, so they are kept either way.
+        length = 8 if days else 6
+        rows = {}
+        for file in sorted(output.rglob("archive-*.csv")):
+            if re.fullmatch(rf"archive-\d{{{length}}}", file.stem):
+                rows.update(read_rows(file, ";"))
+        return code, rows
+
+
+def read_rows(path, delimiter=","):
+    rows = {}
+    with open(path, newline="", encoding="utf-8") as handle:
+        for row in csv.reader(handle, delimiter=delimiter):
+            if len(row) >= 3 and re.match(r"\d{4}-\d{2}-\d{2}", row[0]):
+                rows[row[0]] = (row[1].strip(), row[2].strip())
+    return rows
+
+
+def read_batch(options, zone, months, days, start):
+    """SBFspot hides a failed month and stops at a dropped connection, so gaps are asked for again."""
+    if months:
+        wanted = {f"{months_back(start, n):%Y-%m}" for n in range(months)}
+    else:
+        wanted = {f"{start - dt.timedelta(days=n):%Y-%m-%d}" for n in range(days)}
+    width = 7 if months else 10
+    rows, code = {}, 0
+    for attempt in range(1, ATTEMPTS + 1):
+        code, new = run_sbfspot(options, zone, months, days, start)
+        rows.update(new)
+        missing = wanted - {key[:width] for key in rows}
+        if not missing:
+            return rows
+        if attempt < ATTEMPTS:
+            log(f"Attempt {attempt}: {len(missing)} of {len(wanted)} missing (SBFspot: {code}), trying again.")
+            time.sleep(RETRY_WAIT)
+    if not rows and code not in (0, NO_ARCHIVE_DATA):
+        raise ReadError(
+            f"SBFspot failed {ATTEMPTS} times (last: {code}). Is another Bluetooth master still "
+            "connected (the SBFspot MQTT bridge, Sunny Explorer, a Sunny Beam)? Are address and "
+            "user password right? `debug: true` shows SBFspot's own output.")
+    if rows:
+        log(f"WARNING: nothing received for {', '.join(sorted(missing))}")
+    return rows
+
+
+def months_back(day, count):
+    """The 15th, `count` months earlier: mid-month keeps clear of month and time zone edges."""
+    index = day.year * 12 + day.month - 1 - count
+    return dt.date(index // 12, index % 12 + 1, 15)
+
+
+def save(name, header, rows):
+    """Merge into the file of earlier runs; a value read again replaces the old one."""
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    target = OUTPUT / name
+    merged = read_rows(target) if target.exists() else {}
+    merged.update(rows)
+    temporary = target.with_suffix(".tmp")
+    with open(temporary, "w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle, lineterminator="\n")
+        writer.writerow(header)
+        writer.writerows((key, *merged[key]) for key in sorted(merged))
+    temporary.replace(target)
+
+
+def print_rows(label, rows, group, item):
+    """One line per month or day with the meter readings, compact enough for the log."""
+    lines = {}
+    for key in sorted(rows):
+        lines.setdefault(key[:group], []).append(f"{key[item]}={rows[key][0]}")
+    for key, values in lines.items():
+        print(f"DATA {label} {key} {' '.join(values)}", flush=True)
+
+
+def read_archive(options, zone, start, kind):
+    daily = kind == "daily"
+    total = options["daily_months"] if daily else options["interval_days"]
+    size = MONTHS_PER_BATCH if daily else DAYS_PER_BATCH
+    unit = "months" if daily else "days"
+    count = 0
+    for done in range(0, total, size):
+        amount = min(size, total - done)
+        first = months_back(start, done) if daily else start - dt.timedelta(days=done)
+        log(f"Reading {kind} values: {amount} {unit} back from {first:{'%Y-%m' if daily else '%Y-%m-%d'}}")
+        rows = read_batch(options, zone, amount if daily else 0, 0 if daily else amount, first)
+        if not rows:
+            log("Nothing stored for this period: taking it as the end of the archive.")
+            break
+        if daily:
+            save("daily.csv", ("date", "total_kwh", "day_kwh"), rows)
+        else:
+            save("intervals.csv", ("time", "total_kwh", "power_kw"), rows)
+        if options.get("print_data"):
+            if daily:
+                print_rows("daily", rows, 7, slice(8, 10))
+            else:
+                print_rows("interval", rows, 10, slice(11, None))
+        count += len(rows)
+        log(f"{len(rows)} values, {min(rows)} to {max(rows)}")
+    return count
+
+
+def main():
+    if "--version" in sys.argv:
+        print(VERSION)
+        return 0
+    options = json.loads(OPTIONS.read_text(encoding="utf-8"))
+    if not re.fullmatch(r"([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", options.get("bt_address") or ""):
+        log("ERROR: set bt_address to the inverter's Bluetooth address (AA:BB:CC:DD:EE:FF).")
+        return 1
+    try:
+        start = dt.date.fromisoformat(options.get("start_date") or dt.date.today().isoformat())
+    except ValueError:
+        log("ERROR: start_date is not a valid date (YYYY-MM-DD).")
+        return 1
+
+    zone = timezone()
+    log(f"SBFspot Archive Reader {VERSION}")
+    try:
+        counts = {kind: read_archive(options, zone, start, kind) for kind in ("daily", "interval")}
+    except ReadError as error:
+        log(f"ERROR: {error}")
+        return 1
+    log(f"Done: {counts['daily']} daily and {counts['interval']} interval values, saved in {OUTPUT}")
+    return 0 if any(counts.values()) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

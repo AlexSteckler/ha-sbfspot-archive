@@ -1,0 +1,34 @@
+name: "Test sbfspot-archive"
+
+on:
+  push:
+    branches: [master]
+    paths: ["sbfspot-archive/**", ".github/workflows/test-sbfspot-archive.yml"]
+  pull_request:
+    paths: ["sbfspot-archive/**", ".github/workflows/test-sbfspot-archive.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: python3 sbfspot-archive/tests/test_archive.py -v
+
+  # Nothing is published: Home Assistant builds the app itself, and this shows that it can.
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: docker build -t sbfspot-archive ./sbfspot-archive
